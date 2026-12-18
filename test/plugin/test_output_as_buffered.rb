@@ -241,6 +241,37 @@ class BufferedOutputTest < Test::Unit::TestCase
     assert_equal 2, i.buffer.queued_chunks_limit_size
   end
 
+  test '#metadata returns metadata for its own tag and timekey when called concurrently' do
+    output = create_output(:buffered)
+    output.configure(config_element('ROOT', '', {}, [config_element('buffer', 'tag,time', {'timekey' => 60, 'timekey_use_utc' => true}, [])]))
+
+    record = {}
+    started = false
+    mutex = Mutex.new
+    cond = ConditionVariable.new
+    cases = [
+      ['tag.a', Fluent::EventTime.new(60), 60],
+      ['tag.b', Fluent::EventTime.new(120), 120],
+    ]
+    threads = cases.map do |tag, time, timekey|
+      Thread.new do
+        mutex.synchronize { cond.wait(mutex) until started }
+        wrong = 0
+        1_000_000.times do
+          metadata = output.metadata(tag, time, record)
+          wrong += 1 if metadata.tag != tag || metadata.timekey != timekey
+        end
+        [tag, wrong]
+      end
+    end
+    mutex.synchronize do
+      started = true
+      cond.broadcast
+    end
+
+    assert_equal [['tag.a', 0], ['tag.b', 0]], threads.map(&:value)
+  end
+
   sub_test_case 'chunk feature in #write for output plugins' do
     setup do
       @stored_global_logger = $log
