@@ -983,7 +983,9 @@ module Fluent
         # it's wrong if timezone is configured as one which supports leap second, but it's very rare and
         # we can ignore it (especially in production systems).
         if @chunk_keys.empty?
-          return @_metadata_cache.metadata if @_metadata_cache.cached?(timekey: timekey, tag: tag)
+          if (meta = @_metadata_cache.fetch(timekey: timekey, tag: tag))
+            return meta
+          end
 
           meta = if @chunk_key_time && @chunk_key_tag
                    @buffer.metadata(timekey: timekey, tag: tag)
@@ -999,7 +1001,9 @@ module Fluent
           meta
         else
           pairs = Hash[@chunk_key_accessors.map { |k, a| [k, a.call(record)] }]
-          return @_metadata_cache.metadata if @_metadata_cache.cached?(timekey: timekey, tag: tag, variables: pairs)
+          if (meta = @_metadata_cache.fetch(timekey: timekey, tag: tag, variables: pairs))
+            return meta
+          end
 
           meta = @buffer.metadata(timekey: timekey, tag: (@chunk_key_tag ? tag : nil), variables: pairs)
           @_metadata_cache.update(timekey: timekey, tag: tag, variables: pairs, metadata: meta)
@@ -1009,10 +1013,14 @@ module Fluent
 
       def calculate_timekey(time)
         time_int = time.to_i
-        return @calculate_timekey_last_timekey if @calculate_timekey_last_time_int == time_int
+        if (cache = @calculate_timekey_cache) && cache[0] == time_int
+          return cache[1]
+        end
 
-        @calculate_timekey_last_time_int = time_int
-        @calculate_timekey_last_timekey = calculate_timekey_without_cache(time, time_int)
+        timekey = calculate_timekey_without_cache(time, time_int)
+        # Keep the input and result in one frozen array so concurrent readers never see a mismatched pair.
+        @calculate_timekey_cache = [time_int, timekey].freeze
+        timekey
       end
 
       def calculate_timekey_without_cache(time, time_int = time.to_i)
@@ -1715,24 +1723,18 @@ module Fluent
     end
 
     class MetadataCache
-      attr_reader :metadata
-
       def initialize
-        @timekey = nil
-        @tag = nil
-        @variables = nil
-        @metadata = nil
+        @cache = nil
       end
 
-      def cached?(timekey:, tag:, variables: nil)
-        @metadata && @timekey == timekey && @tag == tag && @variables == variables
+      def fetch(timekey:, tag:, variables: nil)
+        cache = @cache
+        cache[3] if cache && cache[0] == timekey && cache[1] == tag && cache[2] == variables
       end
 
       def update(timekey:, tag:, variables: nil, metadata:)
-        @timekey = timekey
-        @tag = tag
-        @variables = variables
-        @metadata = metadata
+        # Keep the key and metadata in one frozen array so concurrent readers never see a partially updated entry.
+        @cache = [timekey, tag, variables, metadata].freeze
       end
     end
   end
